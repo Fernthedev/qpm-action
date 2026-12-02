@@ -22,10 +22,35 @@ export async function resolveNDK(
   qpmFilePath: string,
   ndkPath: string,
   useCache: boolean,
-  cwd: string
+  cwd: string,
+  shouldResolve = true
 ): Promise<void> {
   const qpm = await readQPM<QPMPackage>(qpmFilePath)
   const ndk = qpm.workspace?.ndk
+
+  const androidNdkPath = process.env['ANDROID_NDK_LATEST_HOME']
+  if (androidNdkPath) {
+    const runnerNdkRoot = path.dirname(androidNdkPath)
+    await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', runnerNdkRoot])
+
+    if (shouldResolve && ndk) {
+      // Without -d, QPM only checks whether an installed runner NDK satisfies the requirement.
+      const result = await githubExecAsync(qpmBinaryPath, ['ndk', 'resolve'], {
+        cwd,
+        ignoreReturnCode: true
+      })
+      if (result.exitCode === 0) {
+        core.info(`Using runner-provided NDK at ${runnerNdkRoot}`)
+        return
+      }
+
+      core.info('Runner-provided NDK does not satisfy the package requirement; resolving into the QPM cache')
+      // Avoid restoring a cache onto the runner-managed SDK directory.
+      await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', ndkPath])
+    }
+  }
+
+  if (!shouldResolve) return
 
   if (!ndk) {
     core.info(`No NDK specified in ${QPM_JSON}, skipping NDK resolution`)
@@ -100,18 +125,8 @@ export async function run(): Promise<void> {
       await cache.restoreCache(paths, key, restoreKeys, undefined, true)
     }
 
-    // use existing Actions NDK path if available
-    let ndkCache = process.env['ANDROID_NDK_LATEST_HOME']
-    ndkCache = ndkCache ? path.dirname(ndkCache) : undefined
-    if (ndkCache) {
-      await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', ndkCache])
-    }
-    ndkCache = ndkCache ?? path.join(cachePath, 'ndk')
-
     // Resolve the NDK and download it if necessary
-    if (resolveNdk) {
-      await resolveNDK(qpmBinaryPath, qpmFilePath, ndkCache, parameters.cache, packageDir)
-    }
+    await resolveNDK(qpmBinaryPath, qpmFilePath, path.join(cachePath, 'ndk'), parameters.cache, packageDir, resolveNdk)
 
     // Update version, from the input or the git tag
     const qpm = await readQPM<QPMPackage>(qpmFilePath)

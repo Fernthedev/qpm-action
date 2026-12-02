@@ -106080,9 +106080,28 @@ async function publishRun(params) {
  * Resolve the NDK required by qpm2.json, downloading it if necessary.
  * Does nothing if no NDK is specified. An installed NDK satisfying the requirement is reused
  */
-async function resolveNDK(qpmBinaryPath, qpmFilePath, ndkPath, useCache, cwd) {
+async function resolveNDK(qpmBinaryPath, qpmFilePath, ndkPath, useCache, cwd, shouldResolve = true) {
     const qpm = await readQPM(qpmFilePath);
     const ndk = qpm.workspace?.ndk;
+    const androidNdkPath = process.env['ANDROID_NDK_LATEST_HOME'];
+    if (androidNdkPath) {
+        const runnerNdkRoot = external_path_namespaceObject.dirname(androidNdkPath);
+        await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', runnerNdkRoot]);
+        if (shouldResolve && ndk) {
+            const result = await githubExecAsync(qpmBinaryPath, ['ndk', 'resolve'], {
+                cwd,
+                ignoreReturnCode: true
+            });
+            if (result.exitCode === 0) {
+                info(`Using runner-provided NDK at ${runnerNdkRoot}`);
+                return;
+            }
+            info('Runner-provided NDK does not satisfy the package requirement; resolving into the QPM cache');
+            await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', ndkPath]);
+        }
+    }
+    if (!shouldResolve)
+        return;
     if (!ndk) {
         info(`No NDK specified in ${QPM_JSON}, skipping NDK resolution`);
         return;
@@ -106140,17 +106159,8 @@ async function run() {
             const restoreKeys = ['qpm-cache-'];
             await restoreCache(paths, key, restoreKeys, undefined, true);
         }
-        // use existing Actions NDK path if available
-        let ndkCache = process.env['ANDROID_NDK_LATEST_HOME'];
-        ndkCache = ndkCache ? external_path_namespaceObject.dirname(ndkCache) : undefined;
-        if (ndkCache) {
-            await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', ndkCache]);
-        }
-        ndkCache = ndkCache ?? external_path_namespaceObject.join(cachePath, 'ndk');
         // Resolve the NDK and download it if necessary
-        if (resolveNdk) {
-            await resolveNDK(qpmBinaryPath, qpmFilePath, ndkCache, parameters.cache, packageDir);
-        }
+        await resolveNDK(qpmBinaryPath, qpmFilePath, external_path_namespaceObject.join(cachePath, 'ndk'), parameters.cache, packageDir, resolveNdk);
         // Update version, from the input or the git tag
         const qpm = await readQPM(qpmFilePath);
         if (version && version !== qpm.version) {
