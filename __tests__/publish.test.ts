@@ -23,7 +23,6 @@ function params(overrides: Partial<Params> = {}): Params {
     uploadBinaries: false,
     uploadQmod: undefined,
     uploadRelease: true,
-    immutableRelease: false,
     token: 'gh-token',
     publish: undefined,
     version: undefined,
@@ -190,7 +189,7 @@ describe('publishRun', () => {
     fs.writeFileSync(path.join(repoRoot, 'libmy-lib.so'), 'so')
     fs.writeFileSync(path.join(repoRoot, 'mod.template.json'), '{}')
 
-    const result = await publishRun(params({ immutableRelease: true, uploadBinaries: true, tag: 'v1.2.3' }))
+    const result = await publishRun(params({ uploadBinaries: true, tag: 'v1.2.3' }))
 
     expect(octokit.rest.repos.createRelease).toHaveBeenCalledWith(
       expect.objectContaining({ draft: true, tag_name: 'v1.2.3' })
@@ -213,7 +212,7 @@ describe('publishRun', () => {
 
   it('leaves a draft unpublished after an upload failure and reuses it on retry', async () => {
     writePackage(repoRoot, {})
-    const options = params({ immutableRelease: true })
+    const options = params()
     octokit.rest.repos.uploadReleaseAsset.mockRejectedValueOnce(new Error('upload failed'))
 
     await expect(publishRun(options)).rejects.toThrow('upload failed')
@@ -232,18 +231,18 @@ describe('publishRun', () => {
   it('leaves the draft unpublished when a configured asset is missing', async () => {
     writePackage(repoRoot, { workspace: { outBinaries: ['missing.so'] } })
 
-    await expect(publishRun(params({ immutableRelease: true, uploadBinaries: true }))).rejects.toThrow('missing.so')
+    await expect(publishRun(params({ uploadBinaries: true }))).rejects.toThrow('missing.so')
 
     expect(releases[0].draft).toBe(true)
     expect(octokit.rest.repos.updateRelease).not.toHaveBeenCalled()
     expect(qpmCalls().map(call => call.args[0])).toEqual(['qpkg'])
   })
 
-  it('does not edit an already published release in immutable mode', async () => {
+  it('rejects a published immutable release before touching its assets', async () => {
     writePackage(repoRoot, {})
-    releases.push({ id: 1, tag_name: '1.2.3', assets: [] })
+    releases.push({ id: 1, tag_name: '1.2.3', draft: false, immutable: true, assets: [] })
 
-    await expect(publishRun(params({ immutableRelease: true }))).rejects.toThrow('already published')
+    await expect(publishRun(params())).rejects.toThrow('is immutable')
 
     expect(octokit.rest.repos.createRelease).not.toHaveBeenCalled()
     expect(octokit.rest.repos.uploadReleaseAsset).not.toHaveBeenCalled()
@@ -251,7 +250,8 @@ describe('publishRun', () => {
     expect(qpmCalls()).toHaveLength(0)
   })
 
-  it('publishes the url returned by the upload', async () => {
+  it('uses the upload URL of an already published mutable release', async () => {
+    releases.push({ id: 1, tag_name: '1.2.3', draft: false, immutable: false, assets: [] })
     writePackage(repoRoot, {})
     octokit.rest.repos.uploadReleaseAsset.mockImplementationOnce(async () => ({
       data: { id: 1, name: 'my-lib.qpkg', browser_download_url: 'https://cdn.example.com/my-lib.qpkg' }
@@ -260,9 +260,12 @@ describe('publishRun', () => {
     await publishRun(params())
 
     expect(qpmCalls()[1].args[1]).toBe('https://cdn.example.com/my-lib.qpkg')
+    expect(octokit.rest.repos.createRelease).not.toHaveBeenCalled()
+    expect(octokit.rest.repos.updateRelease).not.toHaveBeenCalled()
   })
 
   it('zips and uploads the qmod before building the qpkg, with qmod.downloadUrl from the upload', async () => {
+    releases.push({ id: 1, tag_name: '1.2.3', draft: false, assets: [] })
     writePackage(repoRoot, { qmod: { output: 'MyMod' } })
     octokit.rest.repos.uploadReleaseAsset.mockImplementationOnce(async () => ({
       data: { id: 1, name: 'MyMod.qmod', browser_download_url: 'https://cdn.example.com/MyMod.qmod' }
@@ -291,7 +294,8 @@ describe('publishRun', () => {
     expect(Buffer.from(upload.data as Buffer).toString()).toBe('so')
   })
 
-  it('warns instead of failing when a binary or qmod is missing', async () => {
+  it('warns when a binary or qmod is missing from an upload to a mutable release', async () => {
+    releases.push({ id: 1, tag_name: '1.2.3', draft: false, assets: [] })
     writePackage(repoRoot, { workspace: { outBinaries: ['build/missing.so'] } })
     onExec = call => {
       if (call.command === 'qpm2' && call.args[0] === 'qpkg') fs.writeFileSync(path.join(call.cwd!, call.args[1]), '')
@@ -327,6 +331,7 @@ describe('publishRun', () => {
     expect(qpmCalls().map(c => c.cwd)).toEqual([libA, libA, libB, libB])
     expect(releases).toHaveLength(1)
     expect(releases[0].assets.map(a => a.name)).toEqual(['lib-a.qpkg', 'lib-b.qpkg'])
+    expect(octokit.rest.repos.updateRelease).toHaveBeenCalledTimes(1)
   })
 
   it('only builds and skips publishing when release upload is disabled', async () => {

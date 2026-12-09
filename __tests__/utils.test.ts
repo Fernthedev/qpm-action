@@ -19,7 +19,6 @@ function setInputs(overrides: Record<string, string> = {}): void {
       cache: 'true',
       resolve_ndk: 'true',
       upload_release: 'true',
-      immutable_release: 'false',
       upload_qmod: '',
       upload_binaries: 'true',
       workflow_token: 'gh-token'
@@ -58,7 +57,6 @@ describe('getActionParameters', () => {
       publish: undefined,
       publishToken: undefined,
       uploadRelease: true,
-      immutableRelease: false,
       uploadQmod: undefined,
       uploadBinaries: true,
       resolveNdk: true,
@@ -89,11 +87,6 @@ describe('getActionParameters', () => {
 
     setInputs({ publish: 'now', upload_qmod: 'true' })
     expect(getActionParameters()).toMatchObject({ publish: PublishMode.now, uploadQmod: true })
-  })
-
-  it('enables draft publishing for immutable releases', () => {
-    setInputs({ publish: 'late', immutable_release: 'true' })
-    expect(getActionParameters()).toMatchObject({ publish: PublishMode.late, immutableRelease: true })
   })
 
   it('rejects unknown publish values', () => {

@@ -192,7 +192,7 @@ async function buildAndUpload(
 
 /** Build, upload to the Github release and publish the package to qpackages */
 export async function publishRun(params: ActionParameters): Promise<PublishResult> {
-  const { publishToken, packagePath, token, tag, immutableRelease } = params
+  const { publishToken, packagePath, token, tag } = params
 
   const cwd = packageDir(packagePath)
   const qpm = await readQPM<QPMPackage>(path.join(cwd, QPM_JSON))
@@ -203,11 +203,9 @@ export async function publishRun(params: ActionParameters): Promise<PublishResul
   if (params.uploadRelease) {
     const octokit = github.getOctokit(token)
     const selectedTag = releaseTag(qpm, tag)
-    release = {
-      octokit,
-      releaseId: await getOrMakeRelease(octokit, selectedTag, immutableRelease),
-      draftTag: immutableRelease ? selectedTag : undefined
-    }
+    const target = await getOrMakeRelease(octokit, selectedTag)
+    if (target.immutable) throw new Error(`Release ${selectedTag} is immutable. Use a new tag to upload new assets.`)
+    release = { octokit, releaseId: target.id, draftTag: target.draft ? selectedTag : undefined }
   }
 
   const result = await buildAndUpload(qpm, params, release)

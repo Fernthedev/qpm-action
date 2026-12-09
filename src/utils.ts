@@ -73,7 +73,6 @@ export interface ActionParameters {
   /** undefined: zip the qmod if the package has a mod template */
   uploadQmod: boolean | undefined
   uploadRelease: boolean
-  immutableRelease: boolean
   token: string
   publish: PublishMode | undefined
   version: string | undefined
@@ -101,7 +100,6 @@ export function getActionParameters(): ActionParameters {
     publish: parsePublishMode(stringOrUndefined(core.getInput('publish'))),
     publishToken: stringOrUndefined(core.getInput('publish_token')),
     uploadRelease: core.getBooleanInput('upload_release'),
-    immutableRelease: core.getBooleanInput('immutable_release'),
     uploadQmod: optionalBooleanInput('upload_qmod'),
     uploadBinaries: core.getBooleanInput('upload_binaries'),
 

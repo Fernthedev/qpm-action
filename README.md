@@ -41,22 +41,21 @@ The version (`1.2.3`) and the release tag (`v1.2.3`) come from the git tag.
 
 ## Inputs
 
-| Input               | Default        | Meaning                                                                  |
-| ------------------- | -------------- | ------------------------------------------------------------------------ |
-| `qpm_version`       | `^2.0.0`       | QPM to use. A version range, `bleeding`, or a QPM.CLI branch or commit.  |
-| `package_path`      | `.`            | Folder with `qpm2.json`. Can be a subfolder (monorepo).                  |
-| `restore`           | `true`         | Run `qpm2 restore`.                                                      |
-| `cache`             | `true`         | Cache dependencies and the NDK.                                          |
-| `resolve_ndk`       | `true`         | Download the NDK from `qpm2.json`. Does nothing if none is set.          |
-| `publish`           |                | `late`: publish at the end of the job. `now`: publish in this step.      |
-| `publish_token`     |                | qpackages.com token. Required to publish.                                |
-| `version`           | git tag        | Version to publish, without `v`. Falls back to `qpm2.json`.              |
-| `tag`               | git tag        | Github release tag. Falls back to the version.                           |
-| `upload_release`    | `true`         | Upload files to the Github release. If `false`, nothing is published.    |
-| `immutable_release` | `false`        | Upload all assets to a draft before publishing the GitHub release.       |
-| `upload_qmod`       | auto           | Build and upload the qmod. Auto: only if the package has a mod template. |
-| `upload_binaries`   | `true`         | Upload `workspace.outBinaries` to the Github release.                    |
-| `workflow_token`    | `github.token` | Github token. Needs `contents: write` to publish.                        |
+| Input             | Default        | Meaning                                                                  |
+| ----------------- | -------------- | ------------------------------------------------------------------------ |
+| `qpm_version`     | `^2.0.0`       | QPM to use. A version range, `bleeding`, or a QPM.CLI branch or commit.  |
+| `package_path`    | `.`            | Folder with `qpm2.json`. Can be a subfolder (monorepo).                  |
+| `restore`         | `true`         | Run `qpm2 restore`.                                                      |
+| `cache`           | `true`         | Cache dependencies and the NDK.                                          |
+| `resolve_ndk`     | `true`         | Download the NDK from `qpm2.json`. Does nothing if none is set.          |
+| `publish`         |                | `late`: publish at the end of the job. `now`: publish in this step.      |
+| `publish_token`   |                | qpackages.com token. Required to publish.                                |
+| `version`         | git tag        | Version to publish, without `v`. Falls back to `qpm2.json`.              |
+| `tag`             | git tag        | Github release tag. Falls back to the version.                           |
+| `upload_release`  | `true`         | Upload files to the Github release. If `false`, nothing is published.    |
+| `upload_qmod`     | auto           | Build and upload the qmod. Auto: only if the package has a mod template. |
+| `upload_binaries` | `true`         | Upload `workspace.outBinaries` to the Github release.                    |
+| `workflow_token`  | `github.token` | Github token. Needs `contents: write` to publish.                        |
 
 ## Outputs
 
@@ -75,25 +74,20 @@ The action does not make git branches or commits. When `publish` is set, it:
 2. If the package has a mod template: runs `qpm2 qmod zip`, uploads the qmod, and saves its link in `qmod.downloadUrl`.
 3. Runs `qpm2 qpkg` to build `{id}.qpkg`.
 4. Uploads the binaries and the QPKG to the Github release.
-5. Runs `qpm2 publish` with the QPKG link from the upload.
+5. Publishes the draft after the uploads succeed, then runs `qpm2 publish` with the public QPKG link.
 
 Do not change `qpm2.json` after this action runs. `qpm2 publish` checks that the QPKG matches `qpm2.json`.
 
 With `upload_release: false`, the qmod and QPKG are only built. Nothing is uploaded and `qpm2 publish` is skipped.
 
-### Immutable releases
+Both `publish: now` and `publish: late` create new releases as drafts. A failed build or upload leaves the draft
+available for retry. If the tag already has a published mutable release, the action uploads directly to it.
 
-Set `immutable_release: true` when the repository has
-[immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
-enabled. This works with both `publish: now` and `publish: late`.
-
-The action creates or reuses a draft for the tag, uploads the package assets, publishes the draft, then passes the
-public QPKG URL to `qpm2 publish`. If a build or upload fails, the draft stays unpublished and can be reused on retry. A
-published tag cannot accept further uploads. If only registry publication failed, retry `qpm2 publish` with the existing
-release's QPKG URL and the same `qpm2.json` that was used to build it.
-
-Use one publisher per tag in this mode. To put several packages on a single immutable release, assemble their assets in
-one draft and publish it after all uploads have finished.
+GitHub locks the assets of an
+[immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) at
+publication. To share an immutable tag across packages, attach every package's assets before publishing the draft. If
+only registry publication failed, retry `qpm2 publish` with the existing QPKG URL and the same `qpm2.json` used to build
+it.
 
 ## Monorepos
 

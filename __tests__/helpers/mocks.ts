@@ -53,6 +53,7 @@ interface FakeRelease {
   id: number
   tag_name: string
   draft?: boolean
+  immutable?: boolean
   assets: FakeAsset[]
 }
 

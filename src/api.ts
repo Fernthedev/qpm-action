@@ -27,54 +27,38 @@ export function getQPM_ReleaseExecutableName(platform?: string, arch?: string): 
   return `${getQPM_ArtifactExecutableName(platform, arch)}.zip`
 }
 
-async function findReleaseId(octokit: Octokit, releaseTag: string): Promise<number | undefined> {
+type ReleaseState = { id: number; draft: boolean; immutable?: boolean }
+
+async function findRelease(octokit: Octokit, tag: string): Promise<ReleaseState | undefined> {
   try {
-    const release = await octokit.rest.repos.getReleaseByTag({
-      tag: releaseTag,
-      ...github.context.repo
-    })
-    return release.data.id
-  } catch (e) {
-    if (!(e instanceof Error && 'status' in e && e.status === 404)) throw e
-    return undefined
+    const { data } = await octokit.rest.repos.getReleaseByTag({ ...github.context.repo, tag })
+    return data
+  } catch (error) {
+    if (!(error instanceof Error && 'status' in error && error.status === 404)) throw error
   }
+
+  // Listing releases with write access also finds drafts from previous runs.
+  const releases = await octokit.paginate(octokit.rest.repos.listReleases, { ...github.context.repo, per_page: 100 })
+  return releases.find(release => release.tag_name === tag)
 }
 
-async function findDraftReleaseId(octokit: Octokit, releaseTag: string): Promise<number | undefined> {
-  // The release-by-tag endpoint only returns published releases.
-  const releases = await octokit.paginate(octokit.rest.repos.listReleases, github.context.repo)
-  return releases.find(release => release.draft && release.tag_name === releaseTag)?.id
-}
+export async function getOrMakeRelease(octokit: Octokit, tag: string): Promise<ReleaseState> {
+  const existing = await findRelease(octokit, tag)
+  if (existing) return existing
 
-/** Get the release for the tag, creating it if missing. */
-export async function getOrMakeRelease(octokit: Octokit, releaseTag: string, draft = false): Promise<number> {
-  const existing = await findReleaseId(octokit, releaseTag)
-  if (draft && existing !== undefined) {
-    throw new Error(`Release ${releaseTag} is already published. Use a new tag to upload new assets.`)
-  }
-  if (existing !== undefined) return existing
-
-  if (draft) {
-    const existingDraft = await findDraftReleaseId(octokit, releaseTag)
-    if (existingDraft !== undefined) return existingDraft
-  }
-
-  core.info(`Creating ${draft ? 'draft ' : ''}release ${releaseTag}`)
+  core.info(`Creating draft release ${tag}`)
   try {
-    const release = await octokit.rest.repos.createRelease({
-      tag_name: releaseTag,
-      draft,
-      // tag the commit being built rather than the default branch head
+    const { data } = await octokit.rest.repos.createRelease({
+      ...github.context.repo,
+      tag_name: tag,
       target_commitish: github.context.sha,
-      ...github.context.repo
+      draft: true
     })
-    return release.data.id
-  } catch (e) {
-    // Mutable releases can be shared by several packages publishing concurrently.
-    if (!draft) {
-      const raced = await findReleaseId(octokit, releaseTag)
-      if (raced !== undefined) return raced
-    }
-    throw e
+    return data
+  } catch (error) {
+    // Another package may have created the release while this job was looking it up.
+    const raced = await findRelease(octokit, tag)
+    if (raced) return raced
+    throw error
   }
 }

@@ -30,26 +30,26 @@ describe('getOrMakeRelease', () => {
   it('reuses an existing release', async () => {
     fake.releases.push({ id: 7, tag_name: 'v1', assets: [] })
 
-    expect(await getOrMakeRelease(octokit, 'v1')).toBe(7)
+    expect(await getOrMakeRelease(octokit, 'v1')).toMatchObject({ id: 7 })
     expect(fake.octokit.rest.repos.createRelease).not.toHaveBeenCalled()
   })
 
   it('creates a release on the commit being built', async () => {
-    const id = await getOrMakeRelease(octokit, 'v2')
+    const release = await getOrMakeRelease(octokit, 'v2')
 
-    expect(fake.releases.find(r => r.tag_name === 'v2')?.id).toBe(id)
+    expect(fake.releases.find(r => r.tag_name === 'v2')).toEqual(release)
     expect(fake.octokit.rest.repos.createRelease).toHaveBeenCalledWith(
-      expect.objectContaining({ tag_name: 'v2', target_commitish: SHA })
+      expect.objectContaining({ tag_name: 'v2', target_commitish: SHA, draft: true })
     )
   })
 
-  it('reuses a release created concurrently by another package', async () => {
+  it.each([true, false])('reuses a concurrently created release (draft = %s)', async draft => {
     fake.octokit.rest.repos.createRelease.mockImplementationOnce(async ({ tag_name }) => {
-      fake.releases.push({ id: 42, tag_name, assets: [] })
+      fake.releases.push({ id: 42, tag_name, draft, assets: [] })
       throw Object.assign(new Error('already_exists'), { status: 422 })
     })
 
-    expect(await getOrMakeRelease(octokit, 'v3')).toBe(42)
+    expect(await getOrMakeRelease(octokit, 'v3')).toMatchObject({ id: 42, draft })
   })
 
   it('rethrows when the release still cannot be found', async () => {

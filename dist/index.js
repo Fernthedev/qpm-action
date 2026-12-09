@@ -104847,7 +104847,6 @@ function getActionParameters() {
         publish: parsePublishMode(stringOrUndefined(getInput('publish'))),
         publishToken: stringOrUndefined(getInput('publish_token')),
         uploadRelease: getBooleanInput('upload_release'),
-        immutableRelease: getBooleanInput('immutable_release'),
         uploadQmod: optionalBooleanInput('upload_qmod'),
         uploadBinaries: getBooleanInput('upload_binaries'),
         resolveNdk: getBooleanInput('resolve_ndk'),
@@ -105674,57 +105673,39 @@ function getQPM_ArtifactExecutableName(platform, arch) {
 function getQPM_ReleaseExecutableName(platform, arch) {
     return `${getQPM_ArtifactExecutableName(platform, arch)}.zip`;
 }
-async function findReleaseId(octokit, releaseTag) {
+async function findRelease(octokit, tag) {
     try {
-        const release = await octokit.rest.repos.getReleaseByTag({
-            tag: releaseTag,
-            ...github_context.repo
-        });
-        return release.data.id;
+        const { data } = await octokit.rest.repos.getReleaseByTag({ ...github_context.repo, tag });
+        return data;
     }
-    catch (e) {
-        if (!(e instanceof Error && 'status' in e && e.status === 404))
-            throw e;
-        return undefined;
+    catch (error) {
+        if (!(error instanceof Error && 'status' in error && error.status === 404))
+            throw error;
     }
+    // Listing releases with write access also finds drafts from previous runs.
+    const releases = await octokit.paginate(octokit.rest.repos.listReleases, { ...github_context.repo, per_page: 100 });
+    return releases.find(release => release.tag_name === tag);
 }
-async function findDraftReleaseId(octokit, releaseTag) {
-    // The release-by-tag endpoint only returns published releases.
-    const releases = await octokit.paginate(octokit.rest.repos.listReleases, github_context.repo);
-    return releases.find(release => release.draft && release.tag_name === releaseTag)?.id;
-}
-/** Get the release for the tag, creating it if missing. */
-async function getOrMakeRelease(octokit, releaseTag, draft = false) {
-    const existing = await findReleaseId(octokit, releaseTag);
-    if (draft && existing !== undefined) {
-        throw new Error(`Release ${releaseTag} is already published. Use a new tag to upload new assets.`);
-    }
-    if (existing !== undefined)
+async function getOrMakeRelease(octokit, tag) {
+    const existing = await findRelease(octokit, tag);
+    if (existing)
         return existing;
-    if (draft) {
-        const existingDraft = await findDraftReleaseId(octokit, releaseTag);
-        if (existingDraft !== undefined)
-            return existingDraft;
-    }
-    info(`Creating ${draft ? 'draft ' : ''}release ${releaseTag}`);
+    info(`Creating draft release ${tag}`);
     try {
-        const release = await octokit.rest.repos.createRelease({
-            tag_name: releaseTag,
-            draft,
-            // tag the commit being built rather than the default branch head
+        const { data } = await octokit.rest.repos.createRelease({
+            ...github_context.repo,
+            tag_name: tag,
             target_commitish: github_context.sha,
-            ...github_context.repo
+            draft: true
         });
-        return release.data.id;
+        return data;
     }
-    catch (e) {
-        // Mutable releases can be shared by several packages publishing concurrently.
-        if (!draft) {
-            const raced = await findReleaseId(octokit, releaseTag);
-            if (raced !== undefined)
-                return raced;
-        }
-        throw e;
+    catch (error) {
+        // Another package may have created the release while this job was looking it up.
+        const raced = await findRelease(octokit, tag);
+        if (raced)
+            return raced;
+        throw error;
     }
 }
 
@@ -106061,7 +106042,7 @@ async function buildAndUpload(qpm, params, release) {
 }
 /** Build, upload to the Github release and publish the package to qpackages */
 async function publishRun(params) {
-    const { publishToken, packagePath, token, tag, immutableRelease } = params;
+    const { publishToken, packagePath, token, tag } = params;
     const cwd = packageDir(packagePath);
     const qpm = await readQPM(external_path_default().join(cwd, QPM_JSON));
     info(`Publishing ${qpm.id} v${qpm.version}`);
@@ -106069,11 +106050,10 @@ async function publishRun(params) {
     if (params.uploadRelease) {
         const octokit = getOctokit(token);
         const selectedTag = releaseTag(qpm, tag);
-        release = {
-            octokit,
-            releaseId: await getOrMakeRelease(octokit, selectedTag, immutableRelease),
-            draftTag: immutableRelease ? selectedTag : undefined
-        };
+        const target = await getOrMakeRelease(octokit, selectedTag);
+        if (target.immutable)
+            throw new Error(`Release ${selectedTag} is immutable. Use a new tag to upload new assets.`);
+        release = { octokit, releaseId: target.id, draftTag: target.draft ? selectedTag : undefined };
     }
     const result = await buildAndUpload(qpm, params, release);
     if (release?.draftTag !== undefined) {
