@@ -51,7 +51,7 @@ inputs:
     default: 'true'
   immutable_release:
     required: false
-    description: 'Upload all assets to a draft before publishing the Github release. Use one publishing job per tag'
+    description: 'Upload assets to a draft before publishing the release'
     default: 'false'
   upload_qmod:
     required: false
