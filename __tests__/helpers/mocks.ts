@@ -49,22 +49,36 @@ export interface FakeAsset {
   browser_download_url: string
 }
 
+interface FakeRelease {
+  id: number
+  tag_name: string
+  draft?: boolean
+  assets: FakeAsset[]
+}
+
 /** In-memory Github releases of the action's repository */
-export function fakeOctokit(initial: { id: number; tag_name: string; assets?: FakeAsset[] }[] = []) {
-  const releases = initial.map(r => ({ ...r, assets: r.assets ?? [] }))
+export function fakeOctokit(initial: (Omit<FakeRelease, 'assets'> & { assets?: FakeAsset[] })[] = []) {
+  const releases: FakeRelease[] = initial.map(r => ({ ...r, assets: r.assets ?? [] }))
   let nextId = 1000
   const notFound = () => Object.assign(new Error('Not Found'), { status: 404 })
 
   const rest = {
     repos: {
       getReleaseByTag: jest.fn(async ({ tag }: { tag: string }) => {
-        const release = releases.find(r => r.tag_name === tag)
+        const release = releases.find(r => r.tag_name === tag && !r.draft)
         if (!release) throw notFound()
         return { data: release }
       }),
-      createRelease: jest.fn(async ({ tag_name }: { tag_name: string }) => {
-        const release = { id: nextId++, tag_name, assets: [] as FakeAsset[] }
+      createRelease: jest.fn(async ({ tag_name, draft }: { tag_name: string; draft?: boolean }) => {
+        const release: FakeRelease = { id: nextId++, tag_name, draft, assets: [] }
         releases.push(release)
+        return { data: release }
+      }),
+      listReleases: jest.fn(),
+      updateRelease: jest.fn(async ({ release_id, draft }: { release_id: number; draft: boolean }) => {
+        const release = releases.find(r => r.id === release_id)
+        if (!release) throw notFound()
+        release.draft = draft
         return { data: release }
       }),
       listReleaseAssets: jest.fn(),
@@ -81,7 +95,7 @@ export function fakeOctokit(initial: { id: number; tag_name: string; assets?: Fa
         const asset = {
           id: nextId++,
           name,
-          browser_download_url: `https://github.com/${REPO.owner}/${REPO.repo}/releases/download/${release.tag_name}/${name}`
+          browser_download_url: `https://github.com/${REPO.owner}/${REPO.repo}/releases/download/${release.draft ? 'untagged-draft' : release.tag_name}/${name}`
         }
         release.assets.push(asset)
         return { data: asset }
@@ -91,7 +105,8 @@ export function fakeOctokit(initial: { id: number; tag_name: string; assets?: Fa
 
   const octokit = {
     rest,
-    paginate: jest.fn(async (method: unknown, params: { release_id: number }) => {
+    paginate: jest.fn(async (method: unknown, params: { release_id?: number }) => {
+      if (method === rest.repos.listReleases) return releases
       if (method === rest.repos.listReleaseAssets) {
         return releases.find(r => r.id === params.release_id)?.assets ?? []
       }

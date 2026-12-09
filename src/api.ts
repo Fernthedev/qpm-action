@@ -35,31 +35,46 @@ async function findReleaseId(octokit: Octokit, releaseTag: string): Promise<numb
     })
     return release.data.id
   } catch (e) {
-    core.debug(`Fetching release ${releaseTag} failed: ${String(e)}`)
+    if (!(e instanceof Error && 'status' in e && e.status === 404)) throw e
     return undefined
   }
 }
 
-/**
- * Get the release for the tag, creating it if missing.
- * Several packages may share a release, so a release created concurrently by another job is reused
- */
-export async function getOrMakeRelease(octokit: Octokit, releaseTag: string): Promise<number> {
+async function findDraftReleaseId(octokit: Octokit, releaseTag: string): Promise<number | undefined> {
+  // The release-by-tag endpoint only returns published releases.
+  const releases = await octokit.paginate(octokit.rest.repos.listReleases, github.context.repo)
+  return releases.find(release => release.draft && release.tag_name === releaseTag)?.id
+}
+
+/** Get the release for the tag, creating it if missing. */
+export async function getOrMakeRelease(octokit: Octokit, releaseTag: string, draft = false): Promise<number> {
   const existing = await findReleaseId(octokit, releaseTag)
+  if (draft && existing !== undefined) {
+    throw new Error(`Release ${releaseTag} is already published. Use a new tag to upload new assets.`)
+  }
   if (existing !== undefined) return existing
 
-  core.info(`Creating release ${releaseTag}`)
+  if (draft) {
+    const existingDraft = await findDraftReleaseId(octokit, releaseTag)
+    if (existingDraft !== undefined) return existingDraft
+  }
+
+  core.info(`Creating ${draft ? 'draft ' : ''}release ${releaseTag}`)
   try {
     const release = await octokit.rest.repos.createRelease({
       tag_name: releaseTag,
+      draft,
       // tag the commit being built rather than the default branch head
       target_commitish: github.context.sha,
       ...github.context.repo
     })
     return release.data.id
   } catch (e) {
-    const raced = await findReleaseId(octokit, releaseTag)
-    if (raced !== undefined) return raced
+    // Mutable releases can be shared by several packages publishing concurrently.
+    if (!draft) {
+      const raced = await findReleaseId(octokit, releaseTag)
+      if (raced !== undefined) return raced
+    }
     throw e
   }
 }

@@ -49,6 +49,10 @@ inputs:
       'Upload the qpkg, qmod and binaries to the Github release. When false, they are only built and qpm2 publish is
       skipped, since there is no qpkg url'
     default: 'true'
+  immutable_release:
+    required: false
+    description: 'Upload all assets to a draft before publishing the Github release. Use one publishing job per tag'
+    default: 'false'
   upload_qmod:
     required: false
     description:

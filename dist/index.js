@@ -104847,6 +104847,7 @@ function getActionParameters() {
         publish: parsePublishMode(stringOrUndefined(getInput('publish'))),
         publishToken: stringOrUndefined(getInput('publish_token')),
         uploadRelease: getBooleanInput('upload_release'),
+        immutableRelease: getBooleanInput('immutable_release'),
         uploadQmod: optionalBooleanInput('upload_qmod'),
         uploadBinaries: getBooleanInput('upload_binaries'),
         resolveNdk: getBooleanInput('resolve_ndk'),
@@ -105682,22 +105683,34 @@ async function findReleaseId(octokit, releaseTag) {
         return release.data.id;
     }
     catch (e) {
-        core_debug(`Fetching release ${releaseTag} failed: ${String(e)}`);
+        if (!(e instanceof Error && 'status' in e && e.status === 404))
+            throw e;
         return undefined;
     }
 }
-/**
- * Get the release for the tag, creating it if missing.
- * Several packages may share a release, so a release created concurrently by another job is reused
- */
-async function getOrMakeRelease(octokit, releaseTag) {
+async function findDraftReleaseId(octokit, releaseTag) {
+    // The release-by-tag endpoint only returns published releases.
+    const releases = await octokit.paginate(octokit.rest.repos.listReleases, github_context.repo);
+    return releases.find(release => release.draft && release.tag_name === releaseTag)?.id;
+}
+/** Get the release for the tag, creating it if missing. */
+async function getOrMakeRelease(octokit, releaseTag, draft = false) {
     const existing = await findReleaseId(octokit, releaseTag);
+    if (draft && existing !== undefined) {
+        throw new Error(`Release ${releaseTag} is already published. Use a new tag to upload new assets.`);
+    }
     if (existing !== undefined)
         return existing;
-    info(`Creating release ${releaseTag}`);
+    if (draft) {
+        const existingDraft = await findDraftReleaseId(octokit, releaseTag);
+        if (existingDraft !== undefined)
+            return existingDraft;
+    }
+    info(`Creating ${draft ? 'draft ' : ''}release ${releaseTag}`);
     try {
         const release = await octokit.rest.repos.createRelease({
             tag_name: releaseTag,
+            draft,
             // tag the commit being built rather than the default branch head
             target_commitish: github_context.sha,
             ...github_context.repo
@@ -105705,9 +105718,12 @@ async function getOrMakeRelease(octokit, releaseTag) {
         return release.data.id;
     }
     catch (e) {
-        const raced = await findReleaseId(octokit, releaseTag);
-        if (raced !== undefined)
-            return raced;
+        // Mutable releases can be shared by several packages publishing concurrently.
+        if (!draft) {
+            const raced = await findReleaseId(octokit, releaseTag);
+            if (raced !== undefined)
+                return raced;
+        }
         throw e;
     }
 }
@@ -105957,9 +105973,10 @@ async function preparePublish(params) {
         await writeQPM(qpmPath, qpm);
     }
 }
-/** Upload a file to the release, returning the download url Github gives back */
-async function uploadReleaseAsset(octokit, releaseId, filePath, fileName) {
-    const name = fileName ?? external_path_default().basename(filePath);
+/** Upload a file to the release and return its public download URL */
+async function uploadReleaseAsset(release, filePath) {
+    const { octokit, releaseId, draftTag } = release;
+    const name = external_path_default().basename(filePath);
     // replace assets from a previous run of the same release
     const assets = await octokit.paginate(octokit.rest.repos.listReleaseAssets, {
         release_id: releaseId,
@@ -105984,19 +106001,26 @@ async function uploadReleaseAsset(octokit, releaseId, filePath, fileName) {
         },
         ...github_context.repo
     });
+    if (draftTag !== undefined) {
+        // Draft uploads can report a temporary URL. Use the intended tag and the name GitHub stored.
+        return `${repoUrl()}/releases/download/${encodeURIComponent(draftTag)}/${encodeURIComponent(asset.data.name)}`;
+    }
     return asset.data.browser_download_url;
 }
 /** Upload the file if it exists, returning its download url */
-async function uploadIfExists(octokit, releaseId, file, kind) {
+async function uploadIfExists(release, file, kind) {
     if (!external_fs_namespaceObject.existsSync(file)) {
-        warning(`${kind} ${file} does not exist, skipping upload`);
+        const message = `${kind} ${file} does not exist`;
+        if (release.draftTag !== undefined)
+            throw new Error(message);
+        warning(`${message}, skipping upload`);
         return undefined;
     }
-    return uploadReleaseAsset(octokit, releaseId, file);
+    return uploadReleaseAsset(release, file);
 }
 /**
  * Build the qmod and qpkg, uploading them and the binaries to the release when `release` is set.
- * The qmod is uploaded before the qpkg is built, so qmod.downloadUrl in the qpkg is the url Github returned.
+ * The qmod is uploaded before the qpkg is built, so the qpkg embeds its public download URL.
  * Returns the uploaded qpkg url
  */
 async function buildAndUpload(qpm, params, release) {
@@ -106011,7 +106035,7 @@ async function buildAndUpload(qpm, params, release) {
     if (zipQmod) {
         // build the mod and zip the qmod
         await githubExecAsync(QPM_EXECUTABLE_NAME, ['qmod', 'zip'], { cwd });
-        const qmodUrl = release && (await uploadIfExists(release.octokit, release.releaseId, external_path_default().resolve(cwd, qmodPath(qpm)), 'Qmod'));
+        const qmodUrl = release && (await uploadIfExists(release, external_path_default().resolve(cwd, qmodPath(qpm)), 'Qmod'));
         result.qmodUrl = qmodUrl;
         // save the real qmod url, so the qpkg built next contains it
         if (qmodUrl && qpm.qmod?.downloadUrl !== qmodUrl) {
@@ -106029,25 +106053,37 @@ async function buildAndUpload(qpm, params, release) {
         return result;
     if (uploadBinaries) {
         for (const file of qpm.workspace?.outBinaries ?? []) {
-            await uploadIfExists(release.octokit, release.releaseId, external_path_default().resolve(cwd, file), 'Binary');
+            await uploadIfExists(release, external_path_default().resolve(cwd, file), 'Binary');
         }
     }
-    result.qpkgUrl = await uploadReleaseAsset(release.octokit, release.releaseId, qpkgPath);
+    result.qpkgUrl = await uploadReleaseAsset(release, qpkgPath);
     return result;
 }
 /** Build, upload to the Github release and publish the package to qpackages */
 async function publishRun(params) {
-    const { publishToken, packagePath, token, tag } = params;
+    const { publishToken, packagePath, token, tag, immutableRelease } = params;
     const cwd = packageDir(packagePath);
     const qpm = await readQPM(external_path_default().join(cwd, QPM_JSON));
     info(`Publishing ${qpm.id} v${qpm.version}`);
-    // get or create the release, it may be shared with other packages
     let release;
     if (params.uploadRelease) {
         const octokit = getOctokit(token);
-        release = { octokit, releaseId: await getOrMakeRelease(octokit, releaseTag(qpm, tag)) };
+        const selectedTag = releaseTag(qpm, tag);
+        release = {
+            octokit,
+            releaseId: await getOrMakeRelease(octokit, selectedTag, immutableRelease),
+            draftTag: immutableRelease ? selectedTag : undefined
+        };
     }
     const result = await buildAndUpload(qpm, params, release);
+    if (release?.draftTag !== undefined) {
+        info(`Publishing draft release ${release.draftTag}`);
+        await release.octokit.rest.repos.updateRelease({
+            release_id: release.releaseId,
+            draft: false,
+            ...github_context.repo
+        });
+    }
     const { qpkgUrl } = result;
     // qpm2 publish needs a qpkg url, which only exists after uploading
     if (!qpkgUrl) {
@@ -106088,6 +106124,7 @@ async function resolveNDK(qpmBinaryPath, qpmFilePath, ndkPath, useCache, cwd, sh
         const runnerNdkRoot = external_path_namespaceObject.dirname(androidNdkPath);
         await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', runnerNdkRoot]);
         if (shouldResolve && ndk) {
+            // Without -d, QPM only checks whether an installed runner NDK satisfies the requirement.
             const result = await githubExecAsync(qpmBinaryPath, ['ndk', 'resolve'], {
                 cwd,
                 ignoreReturnCode: true
@@ -106097,6 +106134,7 @@ async function resolveNDK(qpmBinaryPath, qpmFilePath, ndkPath, useCache, cwd, sh
                 return;
             }
             info('Runner-provided NDK does not satisfy the package requirement; resolving into the QPM cache');
+            // Avoid restoring a cache onto the runner-managed SDK directory.
             await githubExecAsync(qpmBinaryPath, ['config', 'ndk-path', ndkPath]);
         }
     }
