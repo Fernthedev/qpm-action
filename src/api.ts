@@ -27,39 +27,38 @@ export function getQPM_ReleaseExecutableName(platform?: string, arch?: string): 
   return `${getQPM_ArtifactExecutableName(platform, arch)}.zip`
 }
 
-async function findReleaseId(octokit: Octokit, releaseTag: string): Promise<number | undefined> {
+type ReleaseState = { id: number; draft: boolean; immutable?: boolean }
+
+async function findRelease(octokit: Octokit, tag: string): Promise<ReleaseState | undefined> {
   try {
-    const release = await octokit.rest.repos.getReleaseByTag({
-      tag: releaseTag,
-      ...github.context.repo
-    })
-    return release.data.id
-  } catch (e) {
-    core.debug(`Fetching release ${releaseTag} failed: ${String(e)}`)
-    return undefined
+    const { data } = await octokit.rest.repos.getReleaseByTag({ ...github.context.repo, tag })
+    return data
+  } catch (error) {
+    if (!(error instanceof Error && 'status' in error && error.status === 404)) throw error
   }
+
+  // Listing releases with write access also finds drafts from previous runs.
+  const releases = await octokit.paginate(octokit.rest.repos.listReleases, { ...github.context.repo, per_page: 100 })
+  return releases.find(release => release.tag_name === tag)
 }
 
-/**
- * Get the release for the tag, creating it if missing.
- * Several packages may share a release, so a release created concurrently by another job is reused
- */
-export async function getOrMakeRelease(octokit: Octokit, releaseTag: string): Promise<number> {
-  const existing = await findReleaseId(octokit, releaseTag)
-  if (existing !== undefined) return existing
+export async function getOrMakeRelease(octokit: Octokit, tag: string): Promise<ReleaseState> {
+  const existing = await findRelease(octokit, tag)
+  if (existing) return existing
 
-  core.info(`Creating release ${releaseTag}`)
+  core.info(`Creating draft release ${tag}`)
   try {
-    const release = await octokit.rest.repos.createRelease({
-      tag_name: releaseTag,
-      // tag the commit being built rather than the default branch head
+    const { data } = await octokit.rest.repos.createRelease({
+      ...github.context.repo,
+      tag_name: tag,
       target_commitish: github.context.sha,
-      ...github.context.repo
+      draft: true
     })
-    return release.data.id
-  } catch (e) {
-    const raced = await findReleaseId(octokit, releaseTag)
-    if (raced !== undefined) return raced
-    throw e
+    return data
+  } catch (error) {
+    // Another package may have created the release while this job was looking it up.
+    const raced = await findRelease(octokit, tag)
+    if (raced) return raced
+    throw error
   }
 }

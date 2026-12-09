@@ -10,7 +10,7 @@ import path from 'path'
 import { getOrMakeRelease, QPM_EXECUTABLE_NAME, Octokit } from './api.js'
 
 /** Release to upload assets to */
-type Release = { octokit: Octokit; releaseId: number }
+type Release = { octokit: Octokit; releaseId: number; draftTag?: string }
 
 /** Absolute path of the package directory */
 function packageDir(packagePath: string | undefined): string {
@@ -84,14 +84,10 @@ export async function preparePublish(params: ActionParameters): Promise<void> {
   }
 }
 
-/** Upload a file to the release, returning the download url Github gives back */
-export async function uploadReleaseAsset(
-  octokit: Octokit,
-  releaseId: number,
-  filePath: string,
-  fileName?: string
-): Promise<string> {
-  const name = fileName ?? path.basename(filePath)
+/** Upload a file to the release and return its public download URL */
+async function uploadReleaseAsset(release: Release, filePath: string): Promise<string> {
+  const { octokit, releaseId, draftTag } = release
+  const name = path.basename(filePath)
 
   // replace assets from a previous run of the same release
   const assets = await octokit.paginate(octokit.rest.repos.listReleaseAssets, {
@@ -119,26 +115,27 @@ export async function uploadReleaseAsset(
     ...github.context.repo
   })
 
+  if (draftTag !== undefined) {
+    // Draft uploads can report a temporary URL. Use the intended tag and the name GitHub stored.
+    return `${repoUrl()}/releases/download/${encodeURIComponent(draftTag)}/${encodeURIComponent(asset.data.name)}`
+  }
   return asset.data.browser_download_url
 }
 
 /** Upload the file if it exists, returning its download url */
-async function uploadIfExists(
-  octokit: Octokit,
-  releaseId: number,
-  file: string,
-  kind: string
-): Promise<string | undefined> {
+async function uploadIfExists(release: Release, file: string, kind: string): Promise<string | undefined> {
   if (!fsSync.existsSync(file)) {
-    core.warning(`${kind} ${file} does not exist, skipping upload`)
+    const message = `${kind} ${file} does not exist`
+    if (release.draftTag !== undefined) throw new Error(message)
+    core.warning(`${message}, skipping upload`)
     return undefined
   }
-  return uploadReleaseAsset(octokit, releaseId, file)
+  return uploadReleaseAsset(release, file)
 }
 
 /**
  * Build the qmod and qpkg, uploading them and the binaries to the release when `release` is set.
- * The qmod is uploaded before the qpkg is built, so qmod.downloadUrl in the qpkg is the url Github returned.
+ * The qmod is uploaded before the qpkg is built, so the qpkg embeds its public download URL.
  * Returns the uploaded qpkg url
  */
 async function buildAndUpload(
@@ -160,8 +157,7 @@ async function buildAndUpload(
     // build the mod and zip the qmod
     await githubExecAsync(QPM_EXECUTABLE_NAME, ['qmod', 'zip'], { cwd })
 
-    const qmodUrl =
-      release && (await uploadIfExists(release.octokit, release.releaseId, path.resolve(cwd, qmodPath(qpm)), 'Qmod'))
+    const qmodUrl = release && (await uploadIfExists(release, path.resolve(cwd, qmodPath(qpm)), 'Qmod'))
     result.qmodUrl = qmodUrl
 
     // save the real qmod url, so the qpkg built next contains it
@@ -186,11 +182,11 @@ async function buildAndUpload(
 
   if (uploadBinaries) {
     for (const file of qpm.workspace?.outBinaries ?? []) {
-      await uploadIfExists(release.octokit, release.releaseId, path.resolve(cwd, file), 'Binary')
+      await uploadIfExists(release, path.resolve(cwd, file), 'Binary')
     }
   }
 
-  result.qpkgUrl = await uploadReleaseAsset(release.octokit, release.releaseId, qpkgPath)
+  result.qpkgUrl = await uploadReleaseAsset(release, qpkgPath)
   return result
 }
 
@@ -203,14 +199,24 @@ export async function publishRun(params: ActionParameters): Promise<PublishResul
 
   core.info(`Publishing ${qpm.id} v${qpm.version}`)
 
-  // get or create the release, it may be shared with other packages
   let release: Release | undefined
   if (params.uploadRelease) {
     const octokit = github.getOctokit(token)
-    release = { octokit, releaseId: await getOrMakeRelease(octokit, releaseTag(qpm, tag)) }
+    const selectedTag = releaseTag(qpm, tag)
+    const target = await getOrMakeRelease(octokit, selectedTag)
+    if (target.immutable) throw new Error(`Release ${selectedTag} is immutable. Use a new tag to upload new assets.`)
+    release = { octokit, releaseId: target.id, draftTag: target.draft ? selectedTag : undefined }
   }
 
   const result = await buildAndUpload(qpm, params, release)
+  if (release?.draftTag !== undefined) {
+    core.info(`Publishing draft release ${release.draftTag}`)
+    await release.octokit.rest.repos.updateRelease({
+      release_id: release.releaseId,
+      draft: false,
+      ...github.context.repo
+    })
+  }
   const { qpkgUrl } = result
   // qpm2 publish needs a qpkg url, which only exists after uploading
   if (!qpkgUrl) {

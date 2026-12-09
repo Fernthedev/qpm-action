@@ -9,3 +9,9 @@ azure-storage-account-key
 # Reassess if those options change; remove when Actions glob supports minimatch 11.
 # https://github.com/isaacs/minimatch/security/advisories/GHSA-g3hv-75wg-m249
 CVE-2026-118764
+
+# CVE-2026-140006 affects minimatch.escape(). Actions glob 0.7.0 uses the
+# Minimatch constructor, match and matchOne, with no calls to escape().
+# Remove when Actions glob supports a patched minimatch version.
+# https://github.com/isaacs/minimatch/security/advisories/GHSA-c859-jr93-m5j4
+CVE-2026-140006

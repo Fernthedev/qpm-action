@@ -74,18 +74,27 @@ The action does not make git branches or commits. When `publish` is set, it:
 2. If the package has a mod template: runs `qpm2 qmod zip`, uploads the qmod, and saves its link in `qmod.downloadUrl`.
 3. Runs `qpm2 qpkg` to build `{id}.qpkg`.
 4. Uploads the binaries and the QPKG to the Github release.
-5. Runs `qpm2 publish` with the QPKG link from the upload.
+5. Publishes the draft after the uploads succeed, then runs `qpm2 publish` with the public QPKG link.
 
 Do not change `qpm2.json` after this action runs. `qpm2 publish` checks that the QPKG matches `qpm2.json`.
 
 With `upload_release: false`, the qmod and QPKG are only built. Nothing is uploaded and `qpm2 publish` is skipped.
 
+Both `publish: now` and `publish: late` create new releases as drafts. A failed build or upload leaves the draft
+available for retry. If the tag already has a published mutable release, the action uploads directly to it.
+
+GitHub locks the assets of an
+[immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) at
+publication. To share an immutable tag across packages, attach every package's assets before publishing the draft. If
+only registry publication failed, retry `qpm2 publish` with the existing QPKG URL and the same `qpm2.json` used to build
+it.
+
 ## Monorepos
 
 Set `package_path` to the package folder. All `qpm2` commands run in that folder.
 
-Many packages can use the same release tag. Each package's files have their own names. If a file with the same name is
-already in the release, it is replaced.
+Many packages can use the same mutable release tag. Each package's files have their own names. If a file with the same
+name is already in the release, it is replaced.
 
 ```yaml
 - uses: Fernthedev/qpm-action@v2
