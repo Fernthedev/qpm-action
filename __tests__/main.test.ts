@@ -52,11 +52,11 @@ describe('resolveNDK', () => {
   })
 
   it('downloads the NDK in the package directory and caches it', async () => {
-    await resolveNDK('qpm2', writePackage({ ndk: '^27.2.0' }), '/ndk', true, dir)
+    await resolveNDK('qpm2', writePackage({ ndk: '^27.2.0' }), dir, true, dir)
 
     expect(exec.calls).toEqual([{ command: 'qpm2', args: ['ndk', 'resolve', '-d'], cwd: dir }])
-    expect(cache.restoreCache).toHaveBeenCalledWith(['/ndk'], 'qpm-ndk-^27.2.0', ['qpm-ndk-'])
-    expect(cache.saveCache).toHaveBeenCalledWith(['/ndk'], 'qpm-ndk-^27.2.0')
+    expect(cache.restoreCache).toHaveBeenCalledWith([dir], 'qpm-ndk-^27.2.0', ['qpm-ndk-'])
+    expect(cache.saveCache).toHaveBeenCalledWith([dir], 'qpm-ndk-^27.2.0')
   })
 
   it('resolves the NDK without caching when caching is disabled', async () => {
@@ -75,9 +75,15 @@ describe('resolveNDK', () => {
   })
 
   it('makes NDK ranges valid cache keys', async () => {
-    await resolveNDK('qpm2', writePackage({ ndk: '>=27, <28' }), '/ndk', true, dir)
+    await resolveNDK('qpm2', writePackage({ ndk: '>=27, <28' }), dir, true, dir)
 
-    expect(cache.saveCache).toHaveBeenCalledWith(['/ndk'], 'qpm-ndk->=27_ <28')
+    expect(cache.saveCache).toHaveBeenCalledWith([dir], 'qpm-ndk->=27_ <28')
+  })
+
+  it('does not save the cache when the folder does not exist', async () => {
+    await resolveNDK('qpm2', writePackage({ ndk: '^27.2.0' }), path.join(dir, 'missing'), true, dir)
+
+    expect(cache.saveCache).not.toHaveBeenCalled()
   })
 
   it('uses the runner NDK without caching when QPM resolves it successfully', async () => {
@@ -105,6 +111,9 @@ describe('resolveNDK', () => {
 
   it('uses the QPM cache when the runner NDK does not satisfy the requirement', async () => {
     process.env['ANDROID_NDK_LATEST_HOME'] = '/android-sdk/ndk/27.0.0'
+    // `qpm ndk resolve -d` downloads into this folder, so it exists when the cache is saved
+    const qpmCacheNdk = path.join(dir, 'qpm-cache', 'ndk')
+    fs.mkdirSync(qpmCacheNdk, { recursive: true })
     exec.getExecOutput.mockImplementation(async (command, args, options) => {
       const result = await defaultGetExecOutput!(command, args, options)
       if (command === 'qpm2' && args?.[0] === 'ndk' && args[1] === 'resolve' && args.length === 2) {
@@ -113,15 +122,15 @@ describe('resolveNDK', () => {
       return result
     })
 
-    await resolveNDK('qpm2', writePackage({ ndk: '^29.0.0' }), '/qpm-cache/ndk', true, dir)
+    await resolveNDK('qpm2', writePackage({ ndk: '^29.0.0' }), qpmCacheNdk, true, dir)
 
     expect(exec.calls).toEqual([
       { command: 'qpm2', args: ['config', 'ndk-path', '/android-sdk/ndk'] },
       { command: 'qpm2', args: ['ndk', 'resolve'], cwd: dir },
-      { command: 'qpm2', args: ['config', 'ndk-path', '/qpm-cache/ndk'] },
+      { command: 'qpm2', args: ['config', 'ndk-path', qpmCacheNdk] },
       { command: 'qpm2', args: ['ndk', 'resolve', '-d'], cwd: dir }
     ])
-    expect(cache.restoreCache).toHaveBeenCalledWith(['/qpm-cache/ndk'], 'qpm-ndk-^29.0.0', ['qpm-ndk-'])
-    expect(cache.saveCache).toHaveBeenCalledWith(['/qpm-cache/ndk'], 'qpm-ndk-^29.0.0')
+    expect(cache.restoreCache).toHaveBeenCalledWith([qpmCacheNdk], 'qpm-ndk-^29.0.0', ['qpm-ndk-'])
+    expect(cache.saveCache).toHaveBeenCalledWith([qpmCacheNdk], 'qpm-ndk-^29.0.0')
   })
 })

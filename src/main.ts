@@ -14,6 +14,23 @@ import { preparePublish, publishRun } from './publish.js'
 import stripAnsi from 'strip-ansi'
 
 /**
+ * Save a cache entry, skipping paths that do not exist on disk.
+ *
+ * `cache.saveCache` throws when none of its paths exist (e.g. the QPM cache folder
+ * was never populated because `restore` was disabled and nothing downloaded into
+ * it). The cache is only an optimization, so the save is skipped in that case
+ * instead of failing the whole action.
+ */
+async function saveCacheIfExists(paths: string[], key: string): Promise<void> {
+  const existing = paths.filter(p => fs.existsSync(p))
+  if (existing.length === 0) {
+    core.info(`Skipping cache save for ${key}: no paths to cache exist`)
+    return
+  }
+  await cache.saveCache(existing, key)
+}
+
+/**
  * Resolve the NDK required by qpm2.json, downloading it if necessary.
  * Does nothing if no NDK is specified. An installed NDK satisfying the requirement is reused
  */
@@ -71,7 +88,7 @@ export async function resolveNDK(
 
   if (useCache && !cacheHit) {
     core.info(`Saving NDK cache for ${ndk}`)
-    await cache.saveCache([ndkPath], ndkCacheKey)
+    await saveCacheIfExists([ndkPath], ndkCacheKey)
   }
 }
 
@@ -149,7 +166,7 @@ export async function run(): Promise<void> {
     }
 
     if (parameters.cache) {
-      await cache.saveCache(paths, key)
+      await saveCacheIfExists(paths, key)
     }
 
     // late publish runs in the post step instead, where outputs can't be set
